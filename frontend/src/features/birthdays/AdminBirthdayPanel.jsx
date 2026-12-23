@@ -30,7 +30,7 @@ export default function AdminBirthdayPanel({
         >
           <option value="">Not linked to a user</option>
           {users
-            .filter((user) => user.role !== 'admin')
+            .filter((user) => user.role !== 'admin' && user.active !== false)
             .map((user) => (
               <option key={user.id} value={user.id}>
                 {user.displayName} ({user.username})

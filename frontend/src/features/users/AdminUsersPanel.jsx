@@ -6,6 +6,7 @@ import { createDefaultLogisticsAccess, createDefaultModuleAccess, logisticsPermi
 export default function AdminUsersPanel({ users, draft, setDraft, onCreate, onSave }) {
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [showInactive, setShowInactive] = useState(false);
 
   const updateRole = (role) => {
     setDraft((current) => ({
@@ -58,12 +59,13 @@ export default function AdminUsersPanel({ users, draft, setDraft, onCreate, onSa
   };
 
   const normalizedSearch = search.trim().toLowerCase();
+  const visibleUsers = users.filter((user) => showInactive || user.active !== false);
   const filteredUsers = normalizedSearch
-    ? users.filter((user) => {
+    ? visibleUsers.filter((user) => {
         const haystack = `${user.username} ${user.displayName} ${user.role}`.toLowerCase();
         return haystack.includes(normalizedSearch);
       })
-    : users;
+    : visibleUsers;
 
   return (
     <section className="panel">
@@ -84,6 +86,7 @@ export default function AdminUsersPanel({ users, draft, setDraft, onCreate, onSa
           />
         </label>
       </form>
+      <label className="inline-checkbox"><input type="checkbox" checked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />Show inactive users</label>
       <div className="table-wrap">
         <table className="users-table">
           <thead>

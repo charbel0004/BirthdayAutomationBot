@@ -5,6 +5,7 @@ import {
   addMinutesToDateTimeLocal,
   buildScoreDraft,
   formatDateTime,
+  downloadFile,
   getMyEvaluationForAttempt,
   isAttemptScoredByCurrentUser
 } from '../lib/app';
@@ -492,6 +493,14 @@ export function MemberPresentationPage({ presentation, scoreDraft, setScoreDraft
 }
 
 export function AdminPresentationPage(props) {
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
+  async function downloadReport(format) {
+    setExporting(true); setExportError('');
+    try { await downloadFile(`/api/presentations/report/export?year=${encodeURIComponent(selectedYear)}&format=${format}`, { token }); }
+    catch (error) { setExportError(error.message); }
+    finally { setExporting(false); }
+  }
   const {
     scoringOnly = false,
     onChangeView,
@@ -627,7 +636,7 @@ export function AdminPresentationPage(props) {
       </section>
       }
       {!scoringOnly && <section className="panel">
-        <div className="section-head"><div><h2>Presentation attempt details</h2><p>Review weighted averages and individual criterion scores.</p></div><button type="button" onClick={onGenerateReport}>Refresh Report</button></div>
+        <div className="section-head"><div><h2>Presentation attempt details</h2>{exportError && <p role="alert">{exportError}</p>}<p>Review weighted averages and individual criterion scores.</p></div><div className="actions"><button type="button" disabled={exporting} onClick={() => downloadReport('pdf')}>Download PDF report</button><button type="button" disabled={exporting} onClick={() => downloadReport('xlsx')}>Download Excel</button><button type="button" onClick={onGenerateReport}>Refresh Report</button></div></div>
         <div className="table-wrap">
           <table>
             <thead><tr><th>Presenter</th><th>Topic</th><th>Slot</th><th>Attempt 1 Avg</th><th>Attempt 1 Details</th><th>Attempt 2 Avg</th><th>Attempt 2 Details</th><th>Total score</th><th>Updated</th></tr></thead>

@@ -35,6 +35,24 @@ test('Assessment workflow, migration, concurrent assignment, exports and permiss
       assert.equal(response.status, expected, `${method} ${path}: ${JSON.stringify(result)}`);
       return result;
     }
+    // Inactive recruits disappear from operational pages, reports and exports without deleting records.
+    await database.collection('users').updateOne({ _id: people[5]._id }, { $set: { active: false } });
+    assert.equal((await request('/exam-results')).some((entry) => entry.recruitUserId === String(people[5]._id)), false);
+    assert.equal((await request('/assessments/report')).rows.some((entry) => entry.id === String(people[5]._id)), false);
+    const inactiveShiftId = new ObjectId();
+    await database.collection('quete_shifts').insertOne({ _id: inactiveShiftId, title: 'Inactive participant check', startAt: new Date(), capacity: 2, isActive: true });
+    await database.collection('quete_reservations').insertOne({ shiftId: inactiveShiftId, userId: people[5]._id, createdAt: new Date() });
+    const quete = await request('/quete/dashboard');
+    assert.equal(quete.admin.manageableUsers.some((entry) => entry.id === String(people[5]._id)), false);
+    assert.equal(quete.shifts.flatMap((entry) => entry.reservations).some((entry) => entry.userId === String(people[5]._id)), false);
+    await database.collection('quete_reservations').deleteMany({ shiftId: inactiveShiftId });
+    await database.collection('quete_shifts').deleteOne({ _id: inactiveShiftId });
+
+    assert.equal((await request('/presentations/dashboard')).presenters.some((entry) => entry.user.id === String(people[5]._id)), false);
+    const inactiveExport = XLSX.read(await request('/assessments/report/export'), { type: 'buffer' });
+    assert.equal(XLSX.utils.sheet_to_json(inactiveExport.Sheets.Results).some((entry) => entry.Username === people[5].username), false);
+    await request('/exam-results', 5, 'GET', undefined, 401);
+    await database.collection('users').updateOne({ _id: people[5]._id }, { $set: { active: true } });
     const legacy = await database.collection('presentation_topics').findOne({ _id: legacyTopic._id });
     assert.equal(legacy.challengeSnapshot.title, 'Legacy presentations');
     assert.equal((await request('/exam-results', 5)).length, 1);
@@ -43,6 +61,13 @@ test('Assessment workflow, migration, concurrent assignment, exports and permiss
     for (const title of ['Topic A', 'Topic B']) await request(`/assessments/challenges/${challenge.id}/topics`, 0, 'POST', { title, description: 'Topic expectations' }, 201);
     await request('/assessments/challenges', 1, 'POST', definition, 403);
     await request('/assessments/report', 3, 'GET', undefined, 403);
+    await request('/presentations/report/export?format=pdf', 3, 'GET', undefined, 403);
+    await request('/presentations/report/export?format=xlsx', 1, 'GET', undefined, 403);
+    await request('/presentations/report/export?format=invalid', 0, 'GET', undefined, 400);
+    const presentationBook = XLSX.read(await request('/presentations/report/export?format=xlsx'), { type: 'buffer' });
+    assert.deepEqual(presentationBook.SheetNames, ['Results', 'Evaluations', 'Summary']);
+    assert.equal((await request('/presentations/report/export?format=pdf')).subarray(0, 4).toString(), '%PDF');
+
     await request('/assessments/weights', 0, 'PUT', { admin: 1, member: 2 }, 400);
     const spins = await Promise.all([request('/presentations/spin', 3, 'POST'), request('/presentations/spin', 3, 'POST')]);
     assert.equal(spins[0].topic.id, spins[1].topic.id);

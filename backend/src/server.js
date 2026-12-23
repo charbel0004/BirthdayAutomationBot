@@ -641,7 +641,7 @@ function sanitizeQueteShift(shift, reservations = [], usersMap = new Map(), opti
     isActive: shift.isActive !== false,
     createdAt: shift.createdAt ? formatDateTime(shift.createdAt) : null,
     reservations: includeReservations
-      ? reservations.map((reservation) =>
+      ? reservations.filter((reservation) => usersMap.get(String(reservation.userId))?.active !== false).map((reservation) =>
           sanitizeQueteReservation(reservation, usersMap.get(String(reservation.userId)) || null)
         )
       : []
@@ -691,14 +691,14 @@ function sanitizePresentationSlot(slot, booking = null, occupant = null) {
     isActive: slot.isActive !== false,
     bookingCount: slot.bookingCount || 0,
     isBooked: Boolean(booking),
-    booking: booking
+    booking: booking && occupant?.active !== false
       ? {
           id: String(booking._id),
           userId: String(booking.userId),
           bookedAt: booking.confirmedAt ? formatDateTime(booking.confirmedAt) : null
         }
       : null,
-    bookedByName: occupant ? occupant.displayName || occupant.username : null
+    bookedByName: occupant && occupant.active !== false ? occupant.displayName || occupant.username : null
   };
 }
 
@@ -730,7 +730,7 @@ function sanitizePresentationEvaluation(evaluation) {
 function sanitizePresentationEvaluationWithEvaluator(evaluation, evaluator = null) {
   return {
     ...sanitizePresentationEvaluation(evaluation),
-    evaluator: evaluator ? sanitizeUser(evaluator) : null
+    evaluator: evaluator && evaluator.active !== false ? sanitizeUser(evaluator) : null
   };
 }
 
@@ -942,10 +942,10 @@ async function buildDashboardSummary() {
     presentationSlots,
     bookedPresentationSlots
   ] = await Promise.all([
-    usersCollection().countDocuments(),
-    usersCollection().countDocuments({ role: 'admin' }),
-    usersCollection().countDocuments({ role: 'member' }),
-    usersCollection().countDocuments({ role: 'new recruit' }),
+    usersCollection().countDocuments({ active: { $ne: false } }),
+    usersCollection().countDocuments({ role: 'admin', active: { $ne: false } }),
+    usersCollection().countDocuments({ role: 'member', active: { $ne: false } }),
+    usersCollection().countDocuments({ role: 'new recruit', active: { $ne: false } }),
     birthdaysCollection().countDocuments(),
     birthdaysCollection().countDocuments({ active: true }),
     logisticsItemsCollection().countDocuments({ active: { $ne: false } }),
@@ -994,16 +994,23 @@ async function hydratePresentationSlots(slots, bookings, usersMap) {
   );
 }
 
+async function activeLinkedUserFilter() {
+  const inactive = await usersCollection().find({ active: false }).project({ _id: 1 }).toArray();
+  return { userId: { $nin: inactive.flatMap((user) => [user._id, String(user._id)]) } };
+}
+
 async function buildQueteDashboard(account) {
-  const [shifts, reservations, users] = await Promise.all([
+  const [shifts, allReservations, users] = await Promise.all([
     queteShiftsCollection().find({ isActive: { $ne: false } }).sort({ startAt: 1 }).toArray(),
     queteReservationsCollection().find({}).sort({ createdAt: 1 }).toArray(),
     usersCollection().find({}).sort({ displayName: 1, username: 1 }).toArray()
   ]);
 
   const activeUsers = users.filter((user) => user.active !== false);
+  const activeUserIds = new Set(activeUsers.map((user) => String(user._id)));
+  const reservations = allReservations.filter((entry) => activeUserIds.has(String(entry.userId)));
   const usersMap = new Map(users.map((user) => [String(user._id), user]));
-  const reservationsByShiftId = reservations.reduce((accumulator, reservation) => {
+  const reservationsByShiftId = allReservations.reduce((accumulator, reservation) => {
     const key = String(reservation.shiftId);
     const bucket = accumulator.get(key) || [];
     bucket.push(reservation);
@@ -1150,7 +1157,7 @@ async function buildPresentationDashboard(account, options = {}) {
     presentationCriteriaCollection().find({}).sort({ order: 1, createdAt: 1 }).toArray(),
     presentationEvaluationsCollection().find({}).toArray(),
     usersCollection()
-      .find({ role: 'new recruit' })
+      .find({ role: 'new recruit', active: { $ne: false } })
       .sort({ displayName: 1, username: 1 })
       .toArray(),
     usersCollection().find({}).toArray()
@@ -1820,7 +1827,7 @@ app.get('/api/exam-results', requireRole('admin', 'new recruit'), async (req, re
     ? await usersCollection().find({ _id: { $in: recruitIds } }).toArray()
     : [];
   const recruitsById = new Map(recruits.map((recruit) => [String(recruit._id), recruit]));
-  return res.json(results.map((result) => sanitizeExamResult(
+  return res.json(results.filter((result) => recruitsById.get(String(result.recruitUserId))?.active !== false).map((result) => sanitizeExamResult(
     result,
     recruitsById.get(String(result.recruitUserId)) || null
   )));
@@ -1874,7 +1881,7 @@ app.delete('/api/exam-results/:id', requireRole('admin'), async (req, res) => {
 });
 
 app.get('/api/birthdays', async (req, res) => {
-  const query = isAdminAccount(req.account) ? {} : { userId: req.account._id };
+  const query = isAdminAccount(req.account) ? await activeLinkedUserFilter() : { userId: req.account._id };
   const birthdays = await birthdaysCollection().find(query).sort({ birthdate: 1, name: 1 }).toArray();
   res.json(birthdays.map(sanitizeBirthday));
 });
@@ -2402,6 +2409,7 @@ app.get('/api/blood-drive/donors', requireBloodDriveAccess, async (req, res) => 
     ];
   }
 
+  Object.assign(query, await activeLinkedUserFilter());
   let cursor = bloodDonorsCollection()
     .find(query)
     .sort({ nextEligibleDonationDate: 1, lastName: 1, firstName: 1 });
@@ -2550,7 +2558,7 @@ app.get('/api/blood-drive/donors/export', requireRole('admin'), requireBloodDriv
   }
 
   const donors = await bloodDonorsCollection()
-    .find({ lastDonationDate: requestedDate })
+    .find({ lastDonationDate: requestedDate, ...await activeLinkedUserFilter() })
     .sort({ lastName: 1, firstName: 1 })
     .toArray();
 
@@ -3430,6 +3438,22 @@ app.get('/api/presentations/dashboard', requirePresentationsAccess, async (req, 
   }
 });
 
+app.get('/api/presentations/report/export', requireRole('admin'), requirePresentationsAccess, async (req, res) => {
+  const format = req.query.format || 'pdf';
+  if (!['pdf', 'xlsx'].includes(format)) return res.status(400).json({ error: 'Choose pdf or xlsx.' });
+  try {
+    const report = await buildPresentationReport({ year: req.query.year });
+    const exports = require('./presentation-exports');
+    const content = format === 'pdf' ? await exports.pdf(report) : exports.workbook(report);
+    res.setHeader('Content-Type', format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="presentation-results-${report.selectedYear}.${format}"`);
+    res.send(content);
+  } catch (error) {
+    console.error('Failed to export presentation report.', error);
+    res.status(500).json({ error: 'Unable to download the presentation report.' });
+  }
+});
+
 app.get('/api/presentations/report', requireRole('admin'), requirePresentationsAccess, async (req, res) => {
   try {
     const report = await buildPresentationReport({ year: req.query.year });
@@ -3629,7 +3653,7 @@ app.patch('/api/presentations/presenters/:presenterId/allow-second-attempt', req
       return res.status(400).json({ error: 'Invalid presenter id.' });
     }
 
-    const presenter = await usersCollection().findOne({ _id: presenterId, role: 'new recruit' });
+    const presenter = await usersCollection().findOne({ _id: presenterId, role: 'new recruit', active: { $ne: false } });
 
     if (!presenter) {
       return res.status(404).json({ error: 'New recruit not found.' });
@@ -3713,7 +3737,7 @@ app.put('/api/presentations/evaluations/:presenterId', requireRole('admin', 'mem
       return res.status(400).json({ error: 'Invalid presenter id.' });
     }
 
-    const presenter = await usersCollection().findOne({ _id: presenterId, role: 'new recruit' });
+    const presenter = await usersCollection().findOne({ _id: presenterId, role: 'new recruit', active: { $ne: false } });
 
     if (!presenter) {
       return res.status(404).json({ error: 'New recruit not found.' });

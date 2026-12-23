@@ -67,7 +67,7 @@ async function validateImport(rows, session) {
 
 async function assessmentReport(recruitId) {
   const [people, allTopics, allExams, allEvaluations, allCommitments, allBookings, allSlots, weights, allUsers] = await Promise.all([
-    users().find({ role: 'new recruit', ...(recruitId ? { _id: id(recruitId) } : {}) }).sort({ displayName: 1 }).toArray(), topics().find({ isAssigned: true }).toArray(), exams().find({}).sort({ createdAt: -1 }).toArray(), evaluations().find({}).toArray(), commitments().find({}).toArray(), bookings().find({}).toArray(), slots().find({}).toArray(), readWeights(), users().find({}).toArray()
+    users().find({ role: 'new recruit', active: { $ne: false }, ...(recruitId ? { _id: id(recruitId) } : {}) }).sort({ displayName: 1 }).toArray(), topics().find({ isAssigned: true }).toArray(), exams().find({}).sort({ createdAt: -1 }).toArray(), evaluations().find({}).toArray(), commitments().find({}).toArray(), bookings().find({}).toArray(), slots().find({}).toArray(), readWeights(), users().find({}).toArray()
   ]);
   const rows = people.map((person) => {
     const key = String(person._id), topic = allTopics.find((item) => String(item.assignedTo) === key);
@@ -89,7 +89,7 @@ async function assessmentReport(recruitId) {
       selectedAttempt, evaluatorCount: presentation.entries.length,
       evaluators: attempts.flatMap((attempt, index) => attempt.entries.map(({ evaluation, score, weight }) => ({
         attempt: index + 1, included: index + 1 === selectedAttempt,
-        name: allUsers.find((user) => String(user._id) === String(evaluation.evaluatorUserId))?.displayName || 'Historical evaluator',
+        name: allUsers.find((user) => user.active !== false && String(user._id) === String(evaluation.evaluatorUserId))?.displayName || 'Historical evaluator',
         role: evaluation.evaluatorRole, score: round(score), weight, weightedScore: round(score * weight)
       }))),
       ...finalAssessment(exam, presentation.score, commitment?.score)
@@ -132,7 +132,7 @@ function assessmentRouter() {
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024, files: 1 } });
 
   router.get('/challenges', wrap(async (req, res) => {
-    const [list, topicList, people] = await Promise.all([challenges().find({}).sort({ title: 1 }).toArray(), topics().find({}).toArray(), users().find({}).project({ displayName: 1, username: 1 }).toArray()]);
+    const [list, topicList, people] = await Promise.all([challenges().find({}).sort({ title: 1 }).toArray(), topics().find({}).toArray(), users().find({ active: { $ne: false } }).project({ displayName: 1, username: 1 }).toArray()]);
     res.json(list.map((item) => ({ ...publicChallenge(item), topics: topicList.filter((topic) => String(topic.challengeId) === String(item._id)).map((topic) => ({ id: String(topic._id), title: topic.title, description: topic.description, active: topic.active !== false, isAssigned: topic.isAssigned, assignedToName: people.find((user) => String(user._id) === String(topic.assignedTo))?.displayName || '' })) })));
   }));
   router.post('/challenges', wrap(async (req, res) => {
@@ -237,7 +237,7 @@ function assessmentRouter() {
   router.put('/commitments/:id', wrap(async (req, res) => {
     const recruitUserId = id(req.params.id), score = req.body.score;
     if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100) fail('Commitment must be a number from 0 to 100.');
-    if (!await users().findOne({ _id: recruitUserId, role: 'new recruit' })) fail('Recruit not found.', 404);
+    if (!await users().findOne({ _id: recruitUserId, role: 'new recruit', active: { $ne: false } })) fail('Recruit not found.', 404);
     await commitments().updateOne({ recruitUserId }, { $set: { score, updatedAt: now() }, $setOnInsert: { createdAt: now() }, $push: { history: { score, at: now(), by: req.account.username } } }, { upsert: true });
     res.json({ ok: true });
   }));
@@ -249,7 +249,7 @@ function assessmentRouter() {
       if (!rows.length) fail('Recruit not found.', 404);
       if (rows[0].components.presentation === null) fail('Grade the presentation before publishing its result.', 409);
     }
-    const result = await users().updateOne({ _id: recruitId, role: 'new recruit' }, {
+    const result = await users().updateOne({ _id: recruitId, role: 'new recruit', active: { $ne: false } }, {
       $set: { presentationResultVisible: req.body.visible, updatedAt: now() },
       $push: { presentationVisibilityHistory: { visible: req.body.visible, by: req.account.username, at: now() } }
     });
@@ -264,7 +264,7 @@ function assessmentRouter() {
       if (!recruit) fail('Recruit not found.', 404);
       if (recruit.total === null) fail(`Complete all components before publishing. Missing: ${recruit.missing.join(', ')}.`, 409);
     }
-    const result = await users().updateOne({ _id: id(req.params.id), role: 'new recruit' }, { $set: { finalResultVisible: req.body.visible, updatedAt: now() }, $push: { finalVisibilityHistory: { visible: req.body.visible, by: req.account.username, at: now() } } });
+    const result = await users().updateOne({ _id: id(req.params.id), role: 'new recruit', active: { $ne: false } }, { $set: { finalResultVisible: req.body.visible, updatedAt: now() }, $push: { finalVisibilityHistory: { visible: req.body.visible, by: req.account.username, at: now() } } });
     if (!result.matchedCount) fail('Recruit not found.', 404);
     res.json({ ok: true });
   }));
